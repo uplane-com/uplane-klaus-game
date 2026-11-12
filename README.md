@@ -130,6 +130,16 @@ gh api orgs/<org>/hooks -f name=web -F active=true -f 'events[]=workflow_job' -f
 Agents can also set `ttlSeconds` on `agent.started` / `agent.activity`: they are stopped automatically
 if nothing else arrives in time (instead of the default silence timeout).
 
+### Status page → red alert
+
+With `STATUS_PAGE_URL` set (in `fly.toml`: `https://status.uplane.com`), the API reads the Better Stack status page
+(`<page>/index.json`) every 30 seconds and turns every change into a `system.status` event. A monitor in downtime
+or degraded turns on the red alert: beacons, smoke from the server racks, the TV camera cuts to the server room, and
+the incident banner names what is affected ("Backend down", or the title of an incident written up on the status
+page). Planned maintenance raises no alarm. While the status page cannot be read, the office keeps the last state.
+The status page is then the only source of the system status: a `system.status` sent by an agent is replaced at the
+next check.
+
 ### Linear ticket wall
 
 The Linear room shows a cork board with the workspace's tickets (Todo / In progress / In review / Done

@@ -18,4 +18,6 @@ export const env = {
   linearWebhookSecret: process.env.LINEAR_WEBHOOK_SECRET || null,
   /** Optional: Linear API key to backfill open tickets on boot. */
   linearApiKey: process.env.LINEAR_API_KEY || null,
+  /** Better Stack status page whose state drives the office's red alert, e.g. https://status.uplane.com. */
+  statusPageUrl: process.env.STATUS_PAGE_URL || null,
 };

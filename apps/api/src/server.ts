@@ -14,6 +14,7 @@ import { ingest } from './ingest';
 import { backfillLinear, fromLinear, isFresh, verifyLinear } from './linear';
 import { migrate } from './migrate';
 import { snapshot } from './snapshot';
+import { startStatusPage } from './statusPage';
 import { Broadcaster } from './stream';
 import { startSweeper } from './sweeper';
 
@@ -165,6 +166,7 @@ async function boot() {
       await migrate();
       await broadcaster.start();
       startSweeper();
+      if (env.statusPageUrl) startStatusPage(env.statusPageUrl);
       if (env.linearApiKey) {
         backfillLinear(env.linearApiKey)
           .then(async (events) => {

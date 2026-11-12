@@ -9,6 +9,8 @@ primary_region = "sjc"
 [env]
   PORT = "8080"
   STALE_AFTER_SECONDS = "900"
+  # Its incidents turn on the office's red alert.
+  STATUS_PAGE_URL = "https://status.uplane.com"
 
 [http_service]
   internal_port = 8080
