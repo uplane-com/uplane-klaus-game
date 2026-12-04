@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { XMAS } from '../config/season';
 import { ARRIVAL_WEIGHTS, BUS_BAYS, BUS_STOP_X, CAR_SLOTS, HELIPAD, ROAD, type TransportMode } from '../config/transport';
 import type { Character } from '../render/characters';
+import { SLEIGH_BACK, SLEIGH_FRONT, SleighRig, type SleighMotion } from '../render/sleigh';
 import { BUS_DOORS, type VehicleFactory, type VehicleMesh } from '../render/vehicles';
 import { dampAngle, v2, yawTowards, type Vec2 } from '../util/math';
 import { Rng } from '../util/rng';
@@ -11,7 +13,8 @@ import type { BikeSlot, OfficeLayout, Spot } from '../world/layout';
  * (rarely) helicopter, and leave the same way. Cars and buses drive in the
  * curb lane, queue behind each other, stop at the curb, drop people off /
  * pick them up and drive away. Bikes get parked at the rack and ridden away
- * again by their owner.
+ * again by their owner. In the Christmas season Santa's sleigh brings the
+ * helicopter guests, and a holiday cable car joins the through traffic.
  */
 
 export interface TransportHooks {
@@ -21,6 +24,10 @@ export interface TransportHooks {
   character(id: string): Character | null;
   /** A rider has left the scene. */
   rideGone(id: string): void;
+  /** Santa for the sleigh (Christmas season). */
+  santa?(): Character | null;
+  /** Santa's sleigh is on its way in (the TV camera can go and watch). */
+  santaComing?(): void;
 }
 
 export interface Ticket {
@@ -58,6 +65,10 @@ class RoadVehicle {
   readyToLeave = false;
   /** Buses keep collecting waiting passengers while at the stop. */
   pickupOpen = false;
+  /** Top speed (the holiday cable car takes it slow). */
+  cruise: number;
+  /** The holiday cable car (only one at a time). */
+  cableCar = false;
   readonly dir: 1 | -1;
 
   constructor(
@@ -72,7 +83,7 @@ class RoadVehicle {
     this.dir = kind === 'ambient' ? 1 : -1;
     this.x = this.dir === 1 ? ROAD.spawnX : ROAD.despawnX;
     this.z = this.dir === -1 ? ROAD.laneZ : ROAD.oppositeLaneZ;
-    this.speed = CRUISE[kind];
+    this.speed = this.cruise = CRUISE[kind];
     mesh.root.rotation.y = this.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
   }
 
@@ -121,6 +132,34 @@ class Heli {
   ) {}
 }
 
+/**
+ * Santa's sleigh: glides in over the city, touches down east of the pad and
+ * slides to a stop on it, lets its passengers out, then runs west and climbs away.
+ */
+class Sleigh {
+  readonly pos: THREE.Vector3;
+  phase: 'in' | 'glide' | 'land' | 'dwell' | 'out' = 'in';
+  speed = 15;
+  yaw = -Math.PI / 2;
+  pitch = 0;
+  roll = 0;
+  timer = 0;
+  nextAlight = 1;
+  /** Distance run since leaving the pad. */
+  travel = 0;
+  readonly last = new THREE.Vector3();
+
+  constructor(
+    readonly rig: SleighRig,
+    readonly passengers: string[],
+    /** Where the sleigh stops: the team (heading west) centred on the pad. */
+    readonly stop: THREE.Vector3,
+  ) {
+    this.pos = new THREE.Vector3(stop.x + 150, 42, stop.z - 45);
+    this.yaw = Math.atan2(-114, 45);
+  }
+}
+
 interface Pending {
   id: string;
   mode: TransportMode;
@@ -137,6 +176,7 @@ export class TransportSystem {
   private readonly tickets = new Map<string, Ticket>();
   private readonly slotBusy: boolean[] = CAR_SLOTS.map(() => false);
   private heli: Heli | null = null;
+  private sleigh: Sleigh | null = null;
   private heliCooldown = 20;
   private ambientTimer = 3;
   private time = 0;
@@ -149,7 +189,7 @@ export class TransportSystem {
   ) {}
 
   get inTransit() {
-    return this.pending.length + this.road.reduce((n, v) => n + v.dropoff.length, 0) + this.riders.filter((r) => r.arriving).length + (this.heli?.passengers.length ?? 0);
+    return this.pending.length + this.road.reduce((n, v) => n + v.dropoff.length, 0) + this.riders.filter((r) => r.arriving).length + (this.heli?.passengers.length ?? 0) + (this.sleigh?.passengers.length ?? 0);
   }
 
   // -- arrivals -------------------------------------------------------------
@@ -158,7 +198,7 @@ export class TransportSystem {
     let mode = this.rng.weighted(Object.keys(ARRIVAL_WEIGHTS) as TransportMode[], (m) => ARRIVAL_WEIGHTS[m]);
     // Rush hour: lots of people waiting → more buses.
     if (this.pending.length > 8 && this.rng.chance(0.5)) mode = 'bus';
-    if (mode === 'heli' && (this.heli || this.heliCooldown > 0)) mode = 'car';
+    if (mode === 'heli' && (this.heli || this.sleigh || this.heliCooldown > 0)) mode = 'car';
     let slot: BikeSlot | null = null;
     if (mode === 'bike' || mode === 'scooter') {
       slot = this.layout.transport.bikeSlots.find((s) => !s.occupant) ?? null;
@@ -211,12 +251,24 @@ export class TransportSystem {
     }
 
     const heli = oldest('heli');
-    if (heli && !this.heli) {
-      const riders = take('heli', 2);
-      this.heli = new Heli(this.factory.helicopter(this.rng.pick(['#1a44ff', '#ff5c5c', '#2b2f38', '#ffb020', '#3ecf8e'])), riders.map((p) => p.id));
-      this.scene.add(this.heli.mesh.root);
+    if (heli && !this.heli && !this.sleigh) {
+      const riders = take('heli', 2).map((p) => p.id);
+      if (XMAS) this.sendSanta(riders);
+      else {
+        this.heli = new Heli(this.factory.helicopter(this.rng.pick(['#1a44ff', '#ff5c5c', '#2b2f38', '#ffb020', '#3ecf8e'])), riders);
+        this.scene.add(this.heli.mesh.root);
+      }
       this.heliCooldown = 60;
     }
+  }
+
+  /** Santa's sleigh flies in with these guests (`?santa` sends it right away, empty). */
+  sendSanta(passengers: string[] = []) {
+    if (this.sleigh) return;
+    // Heading west, so the rig's local +z points to −x: its middle sits on the pad.
+    const stop = new THREE.Vector3(HELIPAD.x + (SLEIGH_BACK + SLEIGH_FRONT) / 2, 0, HELIPAD.z);
+    this.sleigh = new Sleigh(new SleighRig(this.scene, this.hooks.santa?.() ?? null), passengers, stop);
+    this.hooks.santaComing?.();
   }
 
   private freeSlot(): number {
@@ -228,8 +280,19 @@ export class TransportSystem {
   }
 
   private spawnRoad(kind: 'car' | 'bus' | 'ambient', stopX: number | null, dropoff: string[], pickup: Ticket[], slot: number) {
-    const mesh = kind === 'bus' ? this.factory.bus(this.rng.pick(BUS_LIVERIES)) : this.factory.car(`${kind}-${this.time}-${this.rng.float()}`);
+    // Christmas: now and then the holiday cable car rolls by in the through traffic, slowly.
+    const cableCar = kind === 'ambient' && XMAS && !this.road.some((o) => o.cableCar) && this.rng.chance(0.1);
+    const mesh =
+      kind === 'bus'
+        ? this.factory.bus(this.rng.pick(BUS_LIVERIES))
+        : cableCar
+          ? this.factory.cableCar()
+          : this.factory.car(`${kind}-${this.time}-${this.rng.float()}`);
     const v = new RoadVehicle(kind, mesh, stopX, dropoff, pickup, slot);
+    if (cableCar) {
+      v.cableCar = true;
+      v.cruise = v.speed = 6;
+    }
     // Join at the back of any queue at the entry point instead of spawning inside it.
     // Bounded, with a tolerance: float rounding could otherwise re-trigger the same move forever.
     for (let moved = true, pass = 0; moved && pass < 50; pass++) {
@@ -363,7 +426,7 @@ export class TransportSystem {
 
   // -- per frame ------------------------------------------------------------
 
-  update(dt: number, time: number) {
+  update(dt: number, time: number, pxPerUnit = 10) {
     this.time += dt;
     this.heliCooldown -= dt;
     this.dispatchArrivals();
@@ -386,10 +449,11 @@ export class TransportSystem {
     for (const r of this.riders) this.updateRider(r, dt, time);
     for (let i = this.riders.length - 1; i >= 0; i--) if (this.riders[i].finished) this.riders.splice(i, 1);
     if (this.heli) this.updateHeli(this.heli, dt);
+    if (this.sleigh) this.updateSleigh(this.sleigh, dt, pxPerUnit);
   }
 
   private updateRoad(v: RoadVehicle, dt: number) {
-    let target: number = CRUISE[v.kind];
+    let target = v.cruise;
     if (v.state === 'drive' && v.stopX !== null) {
       const dist = (v.stopX - v.x) * v.dir;
       target = Math.min(target, Math.sqrt(2 * DECEL * Math.max(0, dist - 0.05)));
@@ -617,5 +681,85 @@ export class TransportSystem {
     const cruising = h.phase === 'in' || h.phase === 'out';
     h.mesh.root.rotation.x += ((cruising ? 0.12 : 0) - h.mesh.root.rotation.x) * (1 - Math.exp(-2 * dt));
     for (const r of h.mesh.rotors ?? []) r.rotation.y += h.rotorSpeed * dt;
+  }
+
+  private updateSleigh(s: Sleigh, dt: number, pxPerUnit: number) {
+    s.last.copy(s.pos);
+    const lastYaw = s.yaw;
+    let motion: SleighMotion = 'fly';
+    const fly = (to: THREE.Vector3, speed: number) => {
+      const d = to.clone().sub(s.pos);
+      const len = d.length();
+      if (len < 0.05) return true;
+      s.pos.addScaledVector(d, Math.min(1, (speed * dt) / len));
+      if (Math.hypot(d.x, d.z) > 1) s.yaw = dampAngle(s.yaw, Math.atan2(d.x, d.z), 1.6, dt);
+      return false;
+    };
+    switch (s.phase) {
+      case 'in':
+        if (fly(new THREE.Vector3(s.stop.x + 36, 9, s.stop.z), 15)) s.phase = 'glide';
+        break;
+      case 'glide': {
+        // Slows down on the way down and touches down east of the pad.
+        const touch = new THREE.Vector3(s.stop.x + 10, 0, s.stop.z);
+        s.speed = THREE.MathUtils.clamp(9 + s.pos.distanceTo(touch) * 0.25, 9, 15);
+        if (fly(touch, s.speed)) {
+          s.pos.y = 0;
+          s.phase = 'land';
+        }
+        break;
+      }
+      case 'land': {
+        motion = 'trot';
+        const left = s.pos.x - s.stop.x;
+        s.speed = Math.min(s.speed, Math.sqrt(2 * 4 * Math.max(0, left)) + 0.3);
+        s.pos.x = Math.max(s.stop.x, s.pos.x - s.speed * dt);
+        s.yaw = dampAngle(s.yaw, -Math.PI / 2, 3, dt);
+        if (s.pos.x - s.stop.x < 0.02) {
+          s.pos.copy(s.stop);
+          s.speed = 0;
+          s.phase = 'dwell';
+        }
+        break;
+      }
+      case 'dwell':
+        // Santa waves while his guests climb out on the side facing the entrance.
+        motion = 'stand';
+        s.timer += dt;
+        s.rig.wave = s.timer > 0.5 && s.timer < 4;
+        if (s.passengers.length && s.timer > s.nextAlight) {
+          const id = s.passengers.shift()!;
+          this.hooks.alight(id, v2(s.stop.x - 0.3 + this.rng.float(-0.5, 0.5), s.stop.z - 1.6), 'heli', null);
+          s.nextAlight = s.timer + 0.7;
+        }
+        if (!s.passengers.length && s.timer > 4.2) {
+          s.rig.wave = false;
+          s.phase = 'out';
+        }
+        break;
+      case 'out':
+        // A short run along the plaza, then up and away over the city.
+        s.speed = Math.min(17, s.speed + 5 * dt);
+        s.travel += s.speed * dt;
+        s.pos.x -= s.speed * dt;
+        s.pos.y = Math.max(0, s.travel - 4) * 0.35 + Math.max(0, s.travel - 25) * 0.25;
+        motion = s.pos.y > 0.05 ? 'fly' : 'trot';
+        if (s.pos.x < -160) {
+          s.rig.dispose();
+          this.sleigh = null;
+          return;
+        }
+        break;
+    }
+    // Nose up while climbing, down while descending; lean into turns.
+    const h = Math.hypot(s.pos.x - s.last.x, s.pos.z - s.last.z);
+    const pitch = -Math.atan2(s.pos.y - s.last.y, Math.max(h, 1e-3)) * 0.8;
+    const k = 1 - Math.exp(-3 * dt);
+    s.pitch += (pitch - s.pitch) * k;
+    const turn = Math.atan2(Math.sin(s.yaw - lastYaw), Math.cos(s.yaw - lastYaw)) / Math.max(dt, 1e-3);
+    s.roll += (THREE.MathUtils.clamp(-turn * 0.6, -0.35, 0.35) - s.roll) * k;
+    s.rig.root.position.copy(s.pos);
+    s.rig.root.rotation.set(s.pitch, s.yaw, s.roll);
+    s.rig.update(dt, motion, s.speed, pxPerUnit);
   }
 }

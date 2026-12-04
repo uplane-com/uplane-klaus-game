@@ -9,6 +9,7 @@ import {
   type FurnitureModel,
 } from '../config/scale';
 import { BIKE_RACK, BUS_BAYS, BUS_STOP_X, CAR_SLOTS, HELIPAD, ROAD } from '../config/transport';
+import { TREE_FOOTPRINT, XMAS } from '../config/season';
 import { v2, type Vec2 } from '../util/math';
 import { Rng } from '../util/rng';
 
@@ -243,6 +244,8 @@ export interface OfficeLayout {
   landscape: { planters: Box[]; lamps: Vec2[]; fountain: { x: number; z: number; r: number } | null; bushes: Tree[] };
   /** Reception staff seats (always occupied, not agents). */
   receptionists: { x: number; z: number; yaw: number }[];
+  /** Christmas tree in the lobby (Christmas season only). */
+  xmasTree: { x: number; z: number } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,13 +969,20 @@ function buildLobby(rb: RoomBuilder) {
   rb.out.props.push({ kind: 'floorLogo', x: ENTRANCE.x, z: rb.z1 - 6.9, rot: 0 });
   rb.out.props.push({ kind: 'lightbox', x: rx, z: rz - DESK_D / 2 - 1.6, rot: FACE.s });
   rb.obstacle(rx, rz - DESK_D / 2 - 1.6, 6.8, 0.5);
-  for (const [x, z, c] of [
-    [rb.x0 + 2.2, rb.z0 + 7.0, '#1a44ff'],
-    [rb.x0 + 3.6, rb.z0 + 8.3, '#ffb020'],
-    [rb.x0 + 2.0, rb.z0 + 9.5, '#3ecf8e'],
-  ] as const) {
-    rb.out.props.push({ kind: 'beanbag', x, z, rot: 0, color: c });
-    rb.obstacle(x, z, 1.1, 1.1);
+  if (XMAS) {
+    // The Christmas tree takes the beanbag corner, in view of everyone coming through the gates.
+    const tree = { x: rb.x0 + 2.8, z: rb.z0 + 7.6 };
+    rb.out.xmasTree = tree;
+    rb.obstacle(tree.x, tree.z, TREE_FOOTPRINT, TREE_FOOTPRINT);
+  } else {
+    for (const [x, z, c] of [
+      [rb.x0 + 2.2, rb.z0 + 7.0, '#1a44ff'],
+      [rb.x0 + 3.6, rb.z0 + 8.3, '#ffb020'],
+      [rb.x0 + 2.0, rb.z0 + 9.5, '#3ecf8e'],
+    ] as const) {
+      rb.out.props.push({ kind: 'beanbag', x, z, rot: 0, color: c });
+      rb.obstacle(x, z, 1.1, 1.1);
+    }
   }
   rb.placeSolid('pottedPlant', rb.x0 + 1, rb.z0 + 1, 0);
   rb.placeSolid('pottedPlant', rb.x1 - 1, rb.z0 + 1, 0);
@@ -1412,6 +1422,7 @@ export function buildLayout(seed = 7): OfficeLayout {
     ticketWall: null,
     landscape: { planters: [], lamps: [], fountain: null, bushes: [] },
     turnstiles: null,
+    xmasTree: null,
   };
 
   out.floors.push({ x0: PLAZA.x0, z0: PLAZA.z0, x1: PLAZA.x1, z1: PLAZA.z1, color: '#d6d2c8', y: 0, pattern: 'pavers' });

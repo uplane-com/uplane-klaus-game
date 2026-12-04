@@ -8,6 +8,7 @@ import { loadFurniture } from './render/assets';
 import { AlarmSystem } from './render/alarms';
 import { Cinematics } from './render/cinematics';
 import { readQuality } from './config/quality';
+import { DailyCounter, XMAS, seasonChanged, seasonGreeting } from './config/season';
 import { DayCycle } from './render/dayCycle';
 import { DebugOverlay } from './ui/debug';
 import { Guards } from './render/guards';
@@ -19,6 +20,8 @@ import { SlidingDoors } from './render/slidingDoors';
 import { Turnstiles } from './render/turnstiles';
 import { TicketWall } from './render/ticketWall';
 import { Smoke } from './render/smoke';
+import { Snow } from './render/snow';
+import { HELIPAD } from './config/transport';
 import { Balloon } from './render/balloon';
 import { Character, CharacterLibrary } from './render/characters';
 import { VehicleFactory } from './render/vehicles';
@@ -77,7 +80,14 @@ async function main() {
     alight: (id, pos, mode, slot) => director.alight(id, pos, mode, slot),
     character: (id) => director.characterInTransit(id),
     rideGone: (id) => director.rideGone(id),
+    santa: () => chars.createSanta(),
+    // TV mode: go and watch Santa land, at most every five minutes.
+    santaComing: () => {
+      if (simTime - lastSantaShot < 300) return;
+      if (cinematics.feature('santa', new THREE.Vector3(HELIPAD.x + 6, 0, HELIPAD.z - 2), 1.7, 22)) lastSantaShot = simTime;
+    },
   });
+  let lastSantaShot = -Infinity;
   director.attachTransport(transport);
 
   // Live data from the office API (?api=… / VITE_OFFICE_API, or the same origin when the
@@ -106,6 +116,20 @@ async function main() {
   };
   const demo = urlParams.has('demo') ? new DemoSource(countReal, countRealTickets) : null;
   demo?.start((e) => store.apply(e));
+
+  // Christmas: the pile of presents under the lobby tree grows with the tasks finished today
+  // (?presents=40 previews a pile of that size instead).
+  const presetPresents = params.get('presents');
+  if (XMAS && office.tree && presetPresents !== null) office.tree.setPresents(Number(presetPresents) || 0);
+  const tasksDone = XMAS && office.tree && presetPresents === null ? new DailyCounter(demo ? 'office:tasks-done:demo' : 'office:tasks-done') : null;
+  if (tasksDone) {
+    office.tree!.setTasksDone(tasksDone.current());
+    store.subscribe((e) => {
+      if (e.type !== 'agent.task_completed') return;
+      tasksDone.add();
+      office.tree!.setTasksDone(tasksDone.value);
+    });
+  }
 
   // Linear ticket wall: redraw (throttled) when tickets change, and once a minute for the 24h Done window.
   const ticketWall = layout.ticketWall ? new TicketWall(layout.ticketWall) : null;
@@ -140,6 +164,9 @@ async function main() {
   }
   const smoke = new Smoke(layout.racks);
   stage.scene.add(smoke.points);
+  // Christmas: light snowfall (fewer flakes on weak TV sticks).
+  const snow = XMAS ? new Snow(quality.level === 'low' ? 2500 : quality.level === 'medium' ? 3500 : 4500) : null;
+  if (snow) stage.scene.add(snow.points);
 
   // TV mode: auto camera tour; picks a walking agent for the "follow" shot.
   const cinematics = new Cinematics(stage, () => {
@@ -169,7 +196,9 @@ async function main() {
     alarms.baseHemi = hemi;
   };
   dayCycle.apply();
-  hud.setClock(dayCycle.label);
+  snow?.setNight(office.night);
+  const clockText = () => (XMAS ? `${dayCycle.label} · ${seasonGreeting()}` : dayCycle.label);
+  hud.setClock(clockText());
   let dayTimer = 0;
   if (!apiUrl && demo) hud.setConnection('live');
   else if (!apiUrl) hud.setConnection('offline', 'No data source. Open with ?api=<url>&key=<key>.');
@@ -189,13 +218,17 @@ async function main() {
   loading.remove();
 
   // Debug handle for poking at the sim from the console.
-  Object.assign(window, { office: { layout, nav, director, store, source, stage, chars, transport, housekeeping, robot, dayCycle, demo, THREE, get cinematics() { return cinematics; } } });
+  Object.assign(window, { office: { layout, nav, director, store, source, stage, chars, transport, housekeeping, robot, dayCycle, demo, THREE, view: office, get cinematics() { return cinematics; } } });
 
   const timer = new THREE.Timer();
   let simTime = 0;
+  // ?santa: Santa's sleigh comes right away (it also brings some of the guests who would fly in).
+  if (XMAS && params.has('santa')) transport.sendSanta();
   const step = (dt: number) => {
     simTime += dt;
-    transport.update(dt, simTime);
+    const canvasH = stage.renderer.domElement.clientHeight * Math.min(window.devicePixelRatio, 2);
+    const pxPerUnit = (canvasH * stage.camera.zoom) / (stage.camera.top - stage.camera.bottom);
+    transport.update(dt, simTime, pxPerUnit);
     nav.update(dt);
     const zoom = stage.camera.zoom;
     Balloon.zoom = zoom;
@@ -208,13 +241,19 @@ async function main() {
       ticketTimer = 60;
     }
     office.update(dt);
+    office.updateLights(dt, pxPerUnit);
+    snow?.update(dt, pxPerUnit, stage.controls.target);
     booths.update();
     dayTimer -= dt;
     if (dayTimer <= 0) {
       dayTimer = 15;
       dayCycle.apply();
-      hud.setClock(dayCycle.label);
+      snow?.setNight(office.night);
+      hud.setClock(clockText());
       stage.refreshShadows();
+      if (tasksDone) office.tree!.setTasksDone(tasksDone.current());
+      // Decorations go up on December 1 and come down after January 6, also on TVs that never reload.
+      if (seasonChanged()) location.reload();
     }
     const incident = store.system.status !== 'operational';
     alarms.update(dt, incident, simTime);
@@ -226,8 +265,7 @@ async function main() {
     gates?.update(dt);
     serverDoors.update(dt, people());
     if (!hud.follow) cinematics.update(dt, incident);
-    const canvasH = stage.renderer.domElement.clientHeight * Math.min(window.devicePixelRatio, 2);
-    smoke.update(dt, incident, (canvasH * stage.camera.zoom) / (stage.camera.top - stage.camera.bottom));
+    smoke.update(dt, incident, pxPerUnit);
     hud.update(dt);
   };
   // Frame cap (low quality: 30 fps) so weak players aren't pegged at 100%.

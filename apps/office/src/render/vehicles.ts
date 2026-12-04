@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { XMAS } from '../config/season';
 import { VEHICLE_SCALE } from '../config/transport';
 import { Rng } from '../util/rng';
 import { loadGLTF } from './assets';
+import { BULB_COLORS, carDecorGeometry, decorMaterial, wreathGeometry, type CarDecor, type CarShape } from './xmas';
 
 /** Bus door positions along the body (local z, front = +z). */
 export const BUS_DOORS = [3.4, 0.3, -3.1];
@@ -10,6 +12,10 @@ export const BUS_DOORS = [3.4, 0.3, -3.1];
  * Vehicle meshes. Cars are Kenney Car Kit models (CC0); bus, bikes, scooters
  * and the helicopter are built from primitives. Every vehicle faces +z in its
  * local space and has its origin on the ground at its centre.
+ *
+ * In the Christmas season cars carry trees on their roofs, wear antlers and a
+ * red nose or a wreath, buses have lights along the roof, and now and then a
+ * San Francisco cable car decked out for the holidays drives by.
  */
 
 const CAR_MODELS = ['sedan', 'taxi', 'suv', 'van', 'hatchback-sports', 'suv-luxury', 'sedan-sports', 'delivery', 'police'];
@@ -93,8 +99,99 @@ function paint(src: THREE.MeshStandardMaterial, bucket: number): THREE.Material 
   return mat;
 }
 
+/** Roof, windscreen and grille of a car model (for the Christmas decorations), in world units. */
+function carShape(scene: THREE.Object3D): CarShape {
+  scene.updateMatrixWorld(true);
+  const pts: THREE.Vector3[] = [];
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    let wheel = false;
+    for (let p: THREE.Object3D | null = o; p && !wheel; p = p.parent) wheel = /wheel/.test(p.name);
+    if (!m.isMesh || wheel) return;
+    const a = m.geometry.attributes.position;
+    for (let i = 0; i < a.count; i++) {
+      const p = new THREE.Vector3().fromBufferAttribute(a, i).applyMatrix4(m.matrixWorld).multiplyScalar(VEHICLE_SCALE);
+      pts.push(p);
+      maxY = Math.max(maxY, p.y);
+      maxZ = Math.max(maxZ, p.z);
+    }
+  });
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  let halfWidth = 0;
+  let noseSum = 0;
+  let noseN = 0;
+  for (const p of pts) {
+    if (p.y > maxY - 0.05) {
+      z0 = Math.min(z0, p.z);
+      z1 = Math.max(z1, p.z);
+      halfWidth = Math.max(halfWidth, Math.abs(p.x));
+    }
+    if (p.z > maxZ - 0.05) {
+      noseSum += p.y;
+      noseN++;
+    }
+  }
+  return { roofY: maxY, roofZ: (z0 + z1) / 2, roofFront: z1, roofHalfWidth: halfWidth, front: maxZ, noseY: noseSum / Math.max(1, noseN) };
+}
+
+/** Models with something on the roof (taxi sign, light bar) or a box body only get a wreath. */
+const WREATH_ONLY = new Set(['taxi', 'police', 'delivery']);
+
+function christmasDecor(model: string, seed: string): CarDecor | null {
+  const r = new Rng(`${seed}:xmas`).float();
+  if (WREATH_ONLY.has(model)) return r < 0.3 ? 'wreath' : null;
+  return r < 0.17 ? 'tree' : r < 0.37 ? 'antlers' : r < 0.52 ? 'wreath' : null;
+}
+
+/** Glowing bulbs (one instanced mesh) at the given points, in the Christmas colours. */
+const bulbMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
+function bulbStrip(points: THREE.Vector3[], radius = 0.1) {
+  const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(radius, 0), bulbMaterial, points.length);
+  const m = new THREE.Matrix4();
+  const c = new THREE.Color();
+  points.forEach((p, i) => {
+    mesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z));
+    mesh.setColorAt(i, c.set(BULB_COLORS[i % BULB_COLORS.length]));
+  });
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/** Points every `step` along a straight line (ends included). */
+function along(a: THREE.Vector3, b: THREE.Vector3, step: number) {
+  const n = Math.max(1, Math.round(a.distanceTo(b) / step));
+  return Array.from({ length: n + 1 }, (_, i) => a.clone().lerp(b, i / n));
+}
+
+let holidaySign: THREE.Texture | null = null;
+function holidaySignTexture() {
+  if (holidaySign) return holidaySign;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 80;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#10131a';
+  ctx.fillRect(0, 0, 512, 80);
+  ctx.fillStyle = '#ffd23f';
+  ctx.font = 'bold 44px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('HAPPY HOLIDAYS', 256, 42);
+  holidaySign = new THREE.CanvasTexture(c);
+  holidaySign.colorSpace = THREE.SRGBColorSpace;
+  return holidaySign;
+}
+
 export class VehicleFactory {
-  private constructor(private readonly cars: THREE.Object3D[]) {}
+  private readonly decor = new Map<string, THREE.BufferGeometry>();
+
+  private constructor(
+    private readonly cars: THREE.Object3D[],
+    private readonly shapes: CarShape[],
+  ) {}
 
   static async load(): Promise<VehicleFactory> {
     const scenes = await Promise.all(CAR_MODELS.map(async (m) => (await loadGLTF(`models/vehicles/${m}.glb`)).scene));
@@ -104,7 +201,7 @@ export class VehicleFactory {
         if (m.isMesh) m.castShadow = true;
       });
     }
-    return new VehicleFactory(scenes);
+    return new VehicleFactory(scenes, XMAS ? scenes.map(carShape) : []);
   }
 
   car(seed: string): VehicleMesh {
@@ -123,6 +220,15 @@ export class VehicleFactory {
     }
     const root = new THREE.Group();
     root.add(model);
+    const decor = XMAS ? christmasDecor(name, seed) : null;
+    if (decor) {
+      const key = `${decor}:${name}`;
+      let geo = this.decor.get(key);
+      if (!geo) this.decor.set(key, (geo = carDecorGeometry(decor, this.shapes[idx])));
+      const mesh = new THREE.Mesh(geo, decorMaterial);
+      mesh.castShadow = true;
+      root.add(mesh);
+    }
     const wheels: VehicleMesh['wheels'] = [];
     // Only the four road wheels spin (the SUV also has a spare tyre called "wheel-back").
     model.traverse((o) => {
@@ -159,6 +265,19 @@ export class VehicleFactory {
     const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.34), new THREE.MeshBasicMaterial({ map: tex }));
     signMesh.position.set(0, 2.75, L / 2 + 0.02);
     root.add(signMesh);
+    if (XMAS) {
+      // Lights along the roof edges and a wreath under the windscreen.
+      const y = 2.86;
+      const pts = [
+        ...along(new THREE.Vector3(W / 2 + 0.02, y, -L / 2 + 0.2), new THREE.Vector3(W / 2 + 0.02, y, L / 2 - 0.1), 0.55),
+        ...along(new THREE.Vector3(-W / 2 - 0.02, y, -L / 2 + 0.2), new THREE.Vector3(-W / 2 - 0.02, y, L / 2 - 0.1), 0.55),
+        ...along(new THREE.Vector3(-W / 2 + 0.3, y, L / 2 + 0.03), new THREE.Vector3(W / 2 - 0.3, y, L / 2 + 0.03), 0.55),
+      ];
+      root.add(bulbStrip(pts));
+      const wreath = new THREE.Mesh(wreathGeometry().clone().scale(1.6, 1.6, 1.6), decorMaterial);
+      wreath.position.set(0, 1.05, L / 2 + 0.04);
+      root.add(wreath);
+    }
     const wheels: VehicleMesh['wheels'] = [];
     for (const z of [-L / 2 + 1.6, L / 2 - 1.8]) {
       for (const x of [-W / 2, W / 2]) {
@@ -176,6 +295,74 @@ export class VehicleFactory {
       dispose: () => {
         disposeTree(root, false);
         tex.dispose();
+      },
+    };
+  }
+
+  /** A San Francisco cable car decked out for the holidays: garlands, lights and wreaths. */
+  cableCar(): VehicleMesh {
+    const root = new THREE.Group();
+    const L = 8.4;
+    const W = 2.5;
+    const maroon = '#8e1f2c';
+    const cream = '#efe4c8';
+    const brass = '#c9a75a';
+    root.add(box(W - 0.2, 0.35, L - 0.6, '#2b2f38', 0, 0.38, 0));
+    root.add(box(W + 0.3, 0.12, L, '#5a3d2b', 0, 0.6, 0));
+    root.add(box(W, 0.75, L - 0.3, maroon, 0, 1.03, 0));
+    root.add(box(W + 0.02, 0.07, L - 0.3, '#e8b64a', 0, 1.42, 0));
+    // Closed cabin in the middle, open bench sections at both ends.
+    root.add(box(W - 0.1, 1.35, L * 0.48, cream, 0, 2.12, 0));
+    root.add(box(W - 0.04, 0.62, L * 0.44, '#24303d', 0, 2.22, 0, { roughness: 0.2, metalness: 0.3 }));
+    for (const side of [1, -1]) {
+      for (const z of [-L / 2 + 0.25, -L * 0.24 - 0.25, L * 0.24 + 0.25, L / 2 - 0.25]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.5, 6), mat(brass, { metalness: 0.5, roughness: 0.35 }));
+        pole.position.set(side * (W / 2 - 0.08), 2.17, z);
+        root.add(pole);
+      }
+      root.add(box(W - 0.3, 0.6, 0.1, maroon, 0, 1.6, side * (L / 2 - 0.1)));
+    }
+    for (const z of [L * 0.36, -L * 0.36]) {
+      for (const side of [1, -1]) root.add(box(0.45, 0.1, L * 0.22, '#7a5236', side * (W / 2 - 0.4), 1.48, z));
+    }
+    root.add(box(W + 0.2, 0.14, L + 0.1, cream, 0, 2.95, 0));
+    root.add(box(W * 0.55, 0.22, L * 0.86, cream, 0, 3.12, 0));
+    // Holiday signs on both ends of the roof, garlands with lights, wreaths front and back.
+    const signMat = new THREE.MeshBasicMaterial({ map: holidaySignTexture() });
+    for (const side of [1, -1]) {
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.35, 0.21), signMat);
+      sign.position.set(0, 3.12, side * (L * 0.43 + 0.02));
+      sign.rotation.y = side > 0 ? 0 : Math.PI;
+      root.add(sign);
+      root.add(box(0.14, 0.14, L, '#1f6b3a', side * (W / 2 + 0.12), 2.82, 0));
+      const wreath = new THREE.Mesh(wreathGeometry().clone().scale(1.4, 1.4, 1.4), decorMaterial);
+      wreath.position.set(0, 1.6, side * (L / 2 - 0.02));
+      wreath.rotation.y = side > 0 ? 0 : Math.PI;
+      root.add(wreath);
+    }
+    root.add(
+      bulbStrip([
+        ...along(new THREE.Vector3(W / 2 + 0.14, 2.76, -L / 2 + 0.1), new THREE.Vector3(W / 2 + 0.14, 2.76, L / 2 - 0.1), 0.5),
+        ...along(new THREE.Vector3(-W / 2 - 0.14, 2.76, -L / 2 + 0.1), new THREE.Vector3(-W / 2 - 0.14, 2.76, L / 2 - 0.1), 0.5),
+      ]),
+    );
+    const wheels: VehicleMesh['wheels'] = [];
+    for (const z of [-L / 2 + 1.4, L / 2 - 1.4]) {
+      for (const x of [-0.85, 0.85]) {
+        const w = wheel(0.38, 0.2);
+        w.position.set(x, 0.38, z);
+        root.add(w);
+        wheels.push({ obj: w, radius: 0.38 });
+      }
+    }
+    return {
+      root,
+      wheels,
+      halfLength: L / 2,
+      halfWidth: W / 2 + 0.15,
+      dispose: () => {
+        disposeTree(root, false);
+        signMat.dispose();
       },
     };
   }

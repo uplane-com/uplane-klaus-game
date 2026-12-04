@@ -6,6 +6,8 @@ import { CHARACTER_SCALE } from '../config/scale';
 import { Rng } from '../util/rng';
 import { loadGLTF } from './assets';
 import { Balloon } from './balloon';
+import { XMAS } from '../config/season';
+import { beardGeometry, hatGeometry, hatMaterial, type Hat } from './xmas';
 
 /**
  * Character creation with per-agent variety. Every look is derived from the
@@ -14,6 +16,8 @@ import { Balloon } from './balloon';
  *  - clothing hue shift + trouser tint (palette-aware shader tweak)
  *  - height / build variation
  *  - accessories: glasses, sunglasses, hearing aid, headphones
+ *  - in the Christmas season: Santa hats, elf hats and reindeer antlers
+ *    (and Santa himself, who flies the sleigh)
  */
 
 const BASES = ['a', 'b', 'c', 'd', 'e', 'f'].flatMap((l) => [`character-female-${l}`, `character-male-${l}`]);
@@ -55,6 +59,7 @@ export class CharacterLibrary {
     for (const clip of gltfs[0].animations) clips.set(clip.name, clip);
     for (const g of gltfs) {
       mergeSkinnedParts(g.scene);
+      g.scene.userData.headTop = headTop(g.scene);
       g.scene.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.isMesh) {
@@ -79,26 +84,60 @@ export class CharacterLibrary {
 
   /** Security guard: police-cap character, dark uniform, sunglasses. */
   createGuard(id: string): Character {
-    return new Character(id, this.bases, this.clips, this.acc, { base: BASES.indexOf('character-male-c'), hue: 0, pants: [0.45, 0.45, 0.55], sunglasses: true });
+    return new Character(id, this.bases, this.clips, this.acc, { base: BASES.indexOf('character-male-c'), hue: 0, pants: [0.45, 0.45, 0.55], sunglasses: true, hat: null });
   }
 
   /** Facility staff (janitor, cleaner) with a fixed look. */
   createStaff(id: string, base: string, hue: number, pants: number[]): Character {
-    const c = new Character(id, this.bases, this.clips, this.acc, { base: BASES.indexOf(base), hue, pants });
+    const c = new Character(id, this.bases, this.clips, this.acc, { base: BASES.indexOf(base), hue, pants, hat: 'santa' });
     c.smooth = true; // few of them, always animate at full rate
     return c;
   }
 
   /** Server-room operator on permanent watch. */
   createOperator(): Character {
-    return new Character('noc-operator', this.bases, this.clips, this.acc, { base: BASES.indexOf('character-male-b'), hue: 3.9, pants: [0.3, 0.3, 0.36] });
+    return new Character('noc-operator', this.bases, this.clips, this.acc, { base: BASES.indexOf('character-male-b'), hue: 3.9, pants: [0.3, 0.3, 0.36], hat: 'elf' });
+  }
+
+  /** Santa Claus for the sleigh: red suit, white beard. */
+  createSanta(): Character {
+    const c = new Character('santa', this.bases, this.clips, this.acc, {
+      // Its shirt and jacket are clothing swatches, so both turn red.
+      base: BASES.indexOf('character-male-b'),
+      cloth: '#c8202c',
+      pants: [0.42, 0.16, 0.16],
+      hat: 'santa',
+      beard: true,
+    });
+    c.smooth = true;
+    return c;
   }
 
   /** Front-desk staff: fixed female characters so the reception always looks the same. */
   createReceptionist(index: number): Character {
     const base = BASES.indexOf(index % 2 ? 'character-female-d' : 'character-female-a');
-    return new Character(`reception-${index}`, this.bases, this.clips, this.acc, { base, hue: index % 2 ? 2.4 : 0, pants: [0.35, 0.35, 0.42] });
+    return new Character(`reception-${index}`, this.bases, this.clips, this.acc, { base, hue: index % 2 ? 2.4 : 0, pants: [0.35, 0.35, 0.42], hat: 'santa' });
   }
+}
+
+/** Top of the head (hair or cap included) above the head bone, in unscaled model units. */
+function headTop(scene: THREE.Object3D): number {
+  scene.updateMatrixWorld(true);
+  const head = scene.getObjectByName('head');
+  let top = 0;
+  scene.traverse((o) => {
+    const m = o as THREE.SkinnedMesh;
+    if (!m.isSkinnedMesh) return;
+    m.geometry.computeBoundingBox();
+    top = Math.max(top, m.geometry.boundingBox!.max.y);
+  });
+  return head ? top - new THREE.Vector3().setFromMatrixPosition(head.matrixWorld).y : 0.33;
+}
+
+/** In the Christmas season most people wear something festive (derived from the id, like the rest of the look). */
+function christmasHat(id: string): Hat | null {
+  const r = new Rng(`${id}:xmas`).float();
+  return r < 0.42 ? 'santa' : r < 0.58 ? 'elf' : r < 0.72 ? 'antlers' : null;
 }
 
 /**
@@ -204,11 +243,14 @@ function flatMat(color: string) {
   return m;
 }
 
-function tintMaterial(src: THREE.MeshStandardMaterial, hue: number, pants: number[]) {
+/** `cloth` replaces the clothing colour outright (Santa's suit) instead of shifting its hue. */
+function tintMaterial(src: THREE.MeshStandardMaterial, hue: number, pants: number[], cloth: string | null = null) {
   const mat = src.clone();
+  const c = new THREE.Color(cloth ?? '#000000');
   const uniforms = {
     uHue: { value: hue },
     uPants: { value: new THREE.Vector3(...pants) },
+    uCloth: { value: new THREE.Vector4(c.r, c.g, c.b, cloth ? 1 : 0) },
   };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -218,6 +260,7 @@ function tintMaterial(src: THREE.MeshStandardMaterial, hue: number, pants: numbe
         `#include <common>
         uniform float uHue;
         uniform vec3 uPants;
+        uniform vec4 uCloth;
         vec3 hueRotate(vec3 c, float a) {
           const vec3 k = vec3(0.57735);
           float ca = cos(a);
@@ -233,7 +276,7 @@ function tintMaterial(src: THREE.MeshStandardMaterial, hue: number, pants: numbe
           float col = floor(vMapUv.x * 8.0);
           float row = floor(vMapUv.y * 4.0);
           bool cloth = (row == 2.0 && col >= 1.0 && col != 3.0) || (row == 1.0 && col == 0.0);
-          if (cloth) diffuseColor.rgb = max(hueRotate(diffuseColor.rgb, uHue), vec3(0.0));
+          if (cloth) diffuseColor.rgb = uCloth.a > 0.5 ? uCloth.rgb : max(hueRotate(diffuseColor.rgb, uHue), vec3(0.0));
           bool trousers = row == 3.0 && col >= 1.0 && col <= 3.0;
           if (trousers) diffuseColor.rgb *= uPants;
         }
@@ -267,7 +310,7 @@ export class Character {
     bases: THREE.Object3D[],
     clips: Map<string, THREE.AnimationClip>,
     acc: Accessories,
-    look: { base?: number; hue?: number; pants?: number[]; sunglasses?: boolean } = {},
+    look: { base?: number; hue?: number; pants?: number[]; cloth?: string; sunglasses?: boolean; hat?: Hat | null; beard?: boolean } = {},
   ) {
     const rng = new Rng(id);
     const base = bases[look.base ?? rng.int(0, bases.length - 1)];
@@ -286,7 +329,7 @@ export class Character {
       const m = o as THREE.SkinnedMesh;
       if (!m.isMesh) return;
       if (!sharedTint) {
-        sharedTint = tintMaterial(m.material as THREE.MeshStandardMaterial, hue, pants);
+        sharedTint = tintMaterial(m.material as THREE.MeshStandardMaterial, hue, pants, look.cloth);
         this.materials.push(sharedTint);
       }
       m.material = sharedTint;
@@ -313,7 +356,25 @@ export class Character {
     if (r < 0.2) attach(acc.glasses, 0, 0.1, 0.09);
     else if (r < 0.3) attach(acc.sunglasses, 0, 0.1, 0.09);
     if (rng.chance(0.07)) attach(acc.hearing, -0.235, 0.08, -0.02);
-    if (!look.sunglasses && rng.chance(0.2)) this.bones.head.add(new THREE.Mesh(headphonesGeo, flatMat(rng.pick(HEADPHONE_COLORS))));
+    const hat = XMAS ? (look.hat === undefined ? christmasHat(id) : look.hat) : null;
+    // Decided either way, so the rest of the look stays the same all year.
+    const headphones = !look.sunglasses && rng.chance(0.2);
+    const headphoneColor = headphones ? rng.pick(HEADPHONE_COLORS) : null;
+    if (headphoneColor && (hat === null || hat === 'antlers')) this.bones.head.add(new THREE.Mesh(headphonesGeo, flatMat(headphoneColor)));
+    if (hat) {
+      const mat = hatMaterial.clone();
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(hatGeometry(hat), mat);
+      mesh.position.y = ((base.userData.headTop as number | undefined) ?? 0.33) - (hat === 'antlers' ? 0.02 : 0.05);
+      mesh.scale.setScalar(hat === 'antlers' ? 1.1 : 0.82);
+      mesh.castShadow = true;
+      this.bones.head.add(mesh);
+    }
+    if (look.beard) {
+      const mat = hatMaterial.clone();
+      this.materials.push(mat);
+      this.bones.head.add(new THREE.Mesh(beardGeometry(), mat));
+    }
 
     this.mixer = new THREE.AnimationMixer(this.model);
     for (const name of ANIMS) {

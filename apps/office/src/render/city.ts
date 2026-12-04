@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Rng } from '../util/rng';
+import { XMAS } from '../config/season';
 
 /**
  * The neighbourhood around 500 Sansome St, San Francisco (Financial District).
@@ -44,7 +45,7 @@ const TILE_W = 24;
 const TILE_H = 28;
 
 type Facade = 'stone' | 'glass' | 'dark' | 'brick' | 'white' | 'granite';
-type Bucket = Facade | 'roof' | 'slab' | 'detail' | 'grass' | 'trim';
+type Bucket = Facade | 'roof' | 'slab' | 'detail' | 'grass' | 'trim' | 'snow';
 type Rect = { x0: number; z0: number; x1: number; z1: number };
 
 const FACADES: Record<Facade, { base: string; window: string; frame: string; rough: number; metal: number }> = {
@@ -144,14 +145,55 @@ export class City {
     const z0 = z - d / 2;
     const z1 = z + d / 2;
     r.quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+    // Christmas season: snow on everything built (not on the ground slabs and lawns).
+    if (XMAS && y1 > 0.5) this.snowCap(x, z, w, d, y1);
+  }
+
+  /**
+   * A layer of snow on top of a box: it hangs a little over the edges and
+   * slopes up to a flat top, so it reads as snow and not as a white roof.
+   */
+  private snowCap(x: number, z: number, w: number, d: number, y: number) {
+    const g = this.bucket('snow');
+    const over = 0.16;
+    const inset = Math.min(0.3, w * 0.2, d * 0.2);
+    const top = y + Math.min(0.55, 0.18 + Math.min(w, d) * 0.03);
+    const bottom = y - 0.06;
+    const rise = top - bottom;
+    const run = over + inset;
+    const t0 = [x - w / 2 + inset, z - d / 2 + inset];
+    const t1 = [x + w / 2 - inset, z + d / 2 - inset];
+    g.quad([t0[0], top, t1[1]], [t1[0], top, t1[1]], [t1[0], top, t0[1]], [t0[0], top, t0[1]], [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+    for (const [nx, nz] of [[0, 1], [1, 0], [0, -1], [-1, 0]] as const) {
+      const rx = nz;
+      const rz = -nx;
+      const half = (k: number) => Math.abs(rx) * (w / 2 + k) + Math.abs(rz) * (d / 2 + k);
+      const hb = half(over);
+      const ht = half(-inset);
+      const bx = x + nx * (w / 2 + over);
+      const bz = z + nz * (d / 2 + over);
+      const tx = x + nx * (w / 2 - inset);
+      const tz = z + nz * (d / 2 - inset);
+      const n = new THREE.Vector3(nx * rise, run, nz * rise).normalize();
+      g.quad(
+        [bx - rx * hb, bottom, bz - rz * hb],
+        [bx + rx * hb, bottom, bz + rz * hb],
+        [tx + rx * ht, top, tz + rz * ht],
+        [tx - rx * ht, top, tz - rz * ht],
+        [n.x, n.y, n.z],
+        [[0, 0], [1, 0], [1, 1], [0, 1]],
+      );
+    }
   }
 
   private flush() {
     const mats: Record<Bucket, THREE.Material> = {
       roof: new THREE.MeshStandardMaterial({ color: '#8d9097', roughness: 0.95 }),
-      slab: new THREE.MeshStandardMaterial({ color: '#c9c6bf', roughness: 0.95 }),
+      snow: new THREE.MeshStandardMaterial({ color: '#f4f7fb', roughness: 1 }),
+      // Christmas season: snow on the pavements and lawns too; the streets are clear.
+      slab: new THREE.MeshStandardMaterial({ color: XMAS ? '#e7ebf0' : '#c9c6bf', roughness: 0.95 }),
       detail: new THREE.MeshStandardMaterial({ color: '#b5b8be', roughness: 0.7, metalness: 0.2 }),
-      grass: new THREE.MeshStandardMaterial({ color: '#8fb878', roughness: 1 }),
+      grass: new THREE.MeshStandardMaterial({ color: XMAS ? '#e3eae8' : '#8fb878', roughness: 1 }),
       trim: new THREE.MeshStandardMaterial({ color: '#f2efe8', roughness: 0.6 }),
       stone: this.facadeMaterial('stone'),
       glass: this.facadeMaterial('glass'),
@@ -197,7 +239,7 @@ export class City {
     );
     water.position.set(40, -0.03, SHORE_Z - 250);
     // Embarcadero promenade along the shore.
-    const promenade = new THREE.Mesh(new THREE.PlaneGeometry(900, 10).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#cfc8b8', roughness: 0.95 }));
+    const promenade = new THREE.Mesh(new THREE.PlaneGeometry(900, 10).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: XMAS ? '#e7ebf0' : '#cfc8b8', roughness: 0.95 }));
     promenade.position.set(40, -0.035, SHORE_Z + 5);
     this.group.add(asphalt, water, promenade);
   }

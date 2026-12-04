@@ -167,6 +167,19 @@ export class Cinematics {
     cam.position.copy(this.target).add(off);
   }
 
+  /**
+   * Cut to something worth watching for a while (Santa's sleigh landing). Ignored while the
+   * user has the camera or during an incident. Returns whether the camera went.
+   */
+  feature(name: string, target: THREE.Vector3, zoom: number, duration: number): boolean {
+    if (!this.enabled || this.pausedFor > 0 || this.wasIncident) return false;
+    this.current = { name, target: target.clone(), yaw: 0.15, pitch: -0.04, zoom, duration, orbit: 0.008 };
+    this.lastArea = name;
+    this.shotTime = 0;
+    this.orbitAngle = 0;
+    return true;
+  }
+
   /** Continue from wherever the user left the camera. */
   private syncFromCamera() {
     const t = this.stage.controls.target;

@@ -13,6 +13,17 @@ agents arrive.
 Lighting follows the real sun over San Francisco (day, golden hour, dusk, night); preview any
 SF time with `?time=21:30`.
 
+From December 1 to January 6 (SF date) the office is decorated for Christmas: a tree in the lobby
+whose pile of presents grows by one for every 100 tasks finished that day (counted by each screen,
+reset at midnight), string lights on the walls that glow after dark, Santa hats, elf hats and antlers,
+a reindeer robot, finished assets carried out as wrapped presents and a countdown next to the clock.
+Light snow falls, and snow lies on the rooftops, the office's outer walls, the plaza and the pavements (the streets are cleared). Cars carry a tree on the roof or wear antlers and a red
+nose or a wreath, buses have lights along the roof, and now and then a cable car decked out for the holidays
+drives by. Santa's sleigh brings the guests who would otherwise come by air taxi; in TV mode the camera goes
+to watch it land (at most every five minutes).
+Screens switch on their own when the season starts or ends. `?xmas` forces the decorations on, `?xmas=off`
+turns them off, `?presents=40` previews a pile of that size and `?santa` sends the sleigh right away.
+
 TV / signage players: add `?quality=low` (weak sticks like Fire TV: native res, static shadows, 30 fps) or `?quality=medium`; `?debug` shows
 GPU, fps, draw calls, memory and the last error. In `?kiosk` mode the page reloads itself after a crash.
 

@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { Pendants } from './pendants';
 import { Bookshelves } from './bookshelves';
 import { CAMPUS, City } from './city';
-import { PLAZA } from '../config/office';
+import { BUILDING, PLAZA } from '../config/office';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { snowCoverTexture } from './snow';
 import { BIKE_RACK, BUS_STOP_X, HELIPAD, ROAD } from '../config/transport';
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js';
 import { FontLoader, type Font } from 'three/examples/jsm/loaders/FontLoader.js';
@@ -10,6 +12,8 @@ import { GLASS_WALL_HEIGHT, type FurnitureModel } from '../config/scale';
 import { drawLinearLogo } from './ticketWall';
 import type { Board, FloorPattern, OfficeLayout, Rug, RugPattern } from '../world/layout';
 import type { ModelProto } from './assets';
+import { XMAS } from '../config/season';
+import { ChristmasTree, StringLights } from './xmas';
 
 /**
  * Static office geometry. Everything repeated is an InstancedMesh, so the
@@ -36,8 +40,13 @@ export class OfficeView {
     { flat: THREE.MeshBasicMaterial; name: string; accent: string; x: number; z: number; text: THREE.Group | null; t: number }
   >();
   private hovered: string | null = null;
+  /** Christmas season: the lobby tree (its presents count today's finished tasks) and string lights. */
+  readonly tree: ChristmasTree | null = null;
+  private stringLights: StringLights | null = null;
   private font: Font | null = null;
   private fontLoading = false;
+  /** Current darkness, 0 = day … 1 = night (see setNight). */
+  night = 0;
 
   constructor(
     private readonly layout: OfficeLayout,
@@ -70,6 +79,15 @@ export class OfficeView {
     this.group.add(new Bookshelves(this.layout.bookshelves).group);
     this.buildProps();
     outdoors(() => this.buildLandscape());
+    if (XMAS) outdoors(() => this.buildSnowCover());
+    if (XMAS) {
+      if (layout.xmasTree) {
+        this.tree = new ChristmasTree(layout.xmasTree.x, layout.xmasTree.z);
+        this.group.add(this.tree.group);
+      }
+      this.stringLights = new StringLights(layout.walls);
+      this.group.add(this.stringLights.group);
+    }
     this.collectOutdoor();
   }
 
@@ -93,6 +111,7 @@ export class OfficeView {
    * (the office itself stays lit) and the lamps throw light onto the pavement.
    */
   setNight(k: number) {
+    this.night = k;
     const tint = this.tmpColor;
     for (const { mat, base } of this.outdoor) {
       tint.setRGB(1 - k * 0.74, 1 - k * 0.7, 1 - k * 0.55);
@@ -100,6 +119,8 @@ export class OfficeView {
     }
     this.pendants?.setNight(k);
     this.city?.setNight(k);
+    this.tree?.setNight(k);
+    this.stringLights?.setNight(k);
     if (this.lampPools) {
       this.lampPools.opacity = Math.max(0, (k - 0.25) / 0.75) * 0.75;
       this.lampPools.visible = this.lampPools.opacity > 0.01;
@@ -117,6 +138,12 @@ export class OfficeView {
   /** Hovered room (or null): its name sign rises up from the floor. */
   hoverRoom(id: string | null) {
     this.hovered = id;
+  }
+
+  /** Twinkling Christmas lights; `pxPerUnit` sizes their halos for the current zoom. */
+  updateLights(dt: number, pxPerUnit: number) {
+    this.tree?.update(dt, pxPerUnit);
+    this.stringLights?.update(dt, pxPerUnit);
   }
 
   update(dt: number) {
@@ -167,6 +194,40 @@ export class OfficeView {
       dashes.setMatrixAt(i, m);
     }
     this.group.add(dashes);
+  }
+
+  /**
+   * Christmas season: snow lying on the ground outside the building (the plaza and
+   * the lot around it) and banked up along both edges of the street. The helipad,
+   * markings and lamp light sit on top of it; the floor inside stays clear.
+   */
+  private buildSnowCover() {
+    const tile = 16;
+    const rects: [number, number, number, number][] = [
+      [CAMPUS.x0, BUILDING.z1, CAMPUS.x1, PLAZA.z1],
+      [CAMPUS.x0, CAMPUS.z0, CAMPUS.x1, BUILDING.z0],
+      [CAMPUS.x0, BUILDING.z0, BUILDING.x0, BUILDING.z1],
+      [BUILDING.x1, BUILDING.z0, CAMPUS.x1, BUILDING.z1],
+      // Snow banks along both curbs; the lanes are clear.
+      [-420, PLAZA.z1, 260, PLAZA.z1 + 0.7],
+      [-420, PLAZA.z1 + 9.3, 260, PLAZA.z1 + 10],
+    ];
+    const parts = rects.map(([x0, z0, x1, z1]) => {
+      const g = new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, 0.012, (z0 + z1) / 2);
+      // World-space UVs so the drifts run on seamlessly from one piece to the next.
+      const p = g.attributes.position;
+      const uv = g.attributes.uv;
+      for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / tile, p.getZ(i) / tile);
+      return g;
+    });
+    const mesh = new THREE.Mesh(
+      mergeGeometries(parts)!,
+      new THREE.MeshStandardMaterial({ map: snowCoverTexture(), color: '#f4f7fb', transparent: true, roughness: 1, depthWrite: false }),
+    );
+    mesh.receiveShadow = true;
+    // Before the other see-through ground layers (lamp light), so they stay on top.
+    mesh.renderOrder = -1;
+    this.group.add(mesh);
   }
 
   private buildFloors() {
@@ -240,6 +301,24 @@ export class OfficeView {
     });
     body.castShadow = body.receiveShadow = true;
     this.group.add(body, cap);
+    if (XMAS) {
+      // Christmas season: a rounded line of snow along the top of the outer walls, resting on the
+      // dark edge so it still stands out against the white walls.
+      const roll = new THREE.CylinderGeometry(0.5, 0.5, 1, 10).rotateZ(Math.PI / 2);
+      const snow = new THREE.InstancedMesh(roll, new THREE.MeshStandardMaterial({ color: '#f4f7fb', roughness: 1 }), Math.max(1, outer.length));
+      const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+      outer.forEach((w, i) => {
+        const alongX = w.w >= w.d;
+        m.compose(
+          new THREE.Vector3(w.x, w.h + 0.15, w.z),
+          alongX ? q : turn,
+          new THREE.Vector3((alongX ? w.w : w.d) + 0.06, 0.22, (alongX ? w.d : w.w) + 0.12),
+        );
+        snow.setMatrixAt(i, m);
+      });
+      snow.castShadow = snow.receiveShadow = true;
+      this.group.add(snow);
+    }
 
     // Interior glass partitions: low solid base, glass pane, slim frame + mullions.
     const baseH = 0.3;

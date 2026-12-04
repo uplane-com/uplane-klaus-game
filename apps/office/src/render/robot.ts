@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { AnimName, Pose } from './characters';
+import { XMAS } from '../config/season';
+import { hatGeometry } from './xmas';
 
 /**
  * A sleek humanoid robot (think Optimus): glossy white shell, black joints and
@@ -23,6 +25,8 @@ export class RobotPuppet {
     elbowL: THREE.Group;
     elbowR: THREE.Group;
     visor: THREE.MeshStandardMaterial;
+    /** Christmas: Rudolph's glowing red nose. */
+    nose: THREE.MeshStandardMaterial | null;
   };
   private anim: AnimName = 'idle';
   private cadence = 1;
@@ -94,7 +98,16 @@ export class RobotPuppet {
     const al = arm(1);
     const ar = arm(-1);
 
-    this.parts = { hips, torso, head, legL: l.hip, legR: r.hip, kneeL: l.knee, kneeR: r.knee, armL: al.shoulder, armR: ar.shoulder, elbowL: al.elbow, elbowR: ar.elbow, visor };
+    // Christmas: the robot dresses up as a reindeer (antlers + a glowing red nose).
+    let nose: THREE.MeshStandardMaterial | null = null;
+    if (XMAS) {
+      const antlers = add(head, hatGeometry('antlers').clone(), this.mat('#ffffff', { vertexColors: true, roughness: 0.7 }), 0, 0.15, -0.01);
+      antlers.scale.setScalar(0.72);
+      nose = this.mat('#ff2a2a', { roughness: 0.3, emissive: '#ff1a1a', emissiveIntensity: 1.2 });
+      add(head, new THREE.SphereGeometry(0.05, 12, 10), nose, 0, -0.03, 0.16);
+    }
+
+    this.parts = { hips, torso, head, legL: l.hip, legR: r.hip, kneeL: l.knee, kneeR: r.knee, armL: al.shoulder, armR: ar.shoulder, elbowL: al.elbow, elbowR: ar.elbow, visor, nose };
   }
 
   private mat(color: string, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) {
@@ -138,6 +151,7 @@ export class RobotPuppet {
     p.head.rotation.y = k(walking ? 0 : Math.sin(t * 0.6) * 0.7, p.head.rotation.y, 4);
     p.torso.rotation.y = walking ? -s * 0.08 : 0;
     p.visor.emissiveIntensity = 0.2 + (Math.sin(t * 2.2) * 0.5 + 0.5) * 0.35;
+    if (p.nose) p.nose.emissiveIntensity = 0.8 + (Math.sin(t * 3) * 0.5 + 0.5) * 1.6;
   }
 
   setOpacity(o: number) {

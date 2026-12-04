@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import type { TaskAsset } from '@office/events';
+import { XMAS } from '../config/season';
 
 /**
  * The asset a finished agent made, carried out of the office as a balloon: a
  * card with the picture (a sprite, so it always faces the camera) on a string
  * held in the right hand. The card floats up, trails behind while walking and
  * sways a little. Built when the picture has loaded; a picture that cannot load
- * leaves a card with only the caption.
+ * leaves a card with only the caption. In the Christmas season the card is a
+ * wrapped present: red paper, a gold ribbon and a bow, the picture on the front.
  */
 
 /** Card width in world units (a character is about 1.75 tall). */
@@ -114,6 +116,107 @@ function drawCard(img: HTMLImageElement | null, title: string | undefined): HTML
   return c;
 }
 
+const GIFT_PAD = 22;
+const BOW_H = 30;
+const RIBBON = '#f4c542';
+const PAPER = '#d62f3a';
+
+/** Christmas: the picture on the front of a wrapped present, the caption on a white tag. */
+function drawGift(img: HTMLImageElement | null, title: string | undefined): HTMLCanvasElement {
+  const maxW = TEX_W - GIFT_PAD * 2;
+  let iw = 0;
+  let ih = 0;
+  if (img) {
+    const aspect = img.naturalHeight / img.naturalWidth;
+    ih = Math.min(IMG_MAX_H, maxW * aspect);
+    iw = ih / aspect;
+  }
+  const caption = title ?? (img ? '' : 'Done');
+  const top = BOW_H;
+  const boxH = GIFT_PAD + ih + (caption ? (img ? 8 : 0) + TITLE_H : 0) + GIFT_PAD;
+  const c = document.createElement('canvas');
+  c.width = TEX_W;
+  c.height = Math.ceil(top + boxH + KNOT_H + 2);
+  const ctx = c.getContext('2d')!;
+  const cx = TEX_W / 2;
+
+  // Knot at the bottom for the string.
+  ctx.beginPath();
+  ctx.moveTo(cx - 9, top + boxH - 2);
+  ctx.lineTo(cx + 9, top + boxH - 2);
+  ctx.lineTo(cx, top + boxH + KNOT_H);
+  ctx.closePath();
+  ctx.fillStyle = PAPER;
+  ctx.fill();
+
+  // Wrapping paper with faint diagonal stripes.
+  ctx.save();
+  roundRect(ctx, 1, top, TEX_W - 2, boxH - 1, 14);
+  ctx.fillStyle = PAPER;
+  ctx.fill();
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 7;
+  for (let x = -boxH; x < TEX_W; x += 22) {
+    ctx.beginPath();
+    ctx.moveTo(x, top + boxH);
+    ctx.lineTo(x + boxH, top);
+    ctx.stroke();
+  }
+  // Ribbon: one band down the middle, one across behind the picture.
+  ctx.fillStyle = RIBBON;
+  ctx.fillRect(cx - 10, top, 20, boxH);
+  const midY = top + GIFT_PAD + (img ? ih / 2 : boxH / 2 - GIFT_PAD);
+  ctx.fillRect(0, midY - 10, TEX_W, 20);
+  ctx.restore();
+
+  if (img) {
+    const x = (TEX_W - iw) / 2;
+    const y = top + GIFT_PAD;
+    roundRect(ctx, x - 4, y - 4, iw + 8, ih + 8, 12);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.save();
+    roundRect(ctx, x, y, iw, ih, 9);
+    ctx.clip();
+    ctx.drawImage(img, x, y, iw, ih);
+    ctx.restore();
+  }
+  if (caption) {
+    const y = top + GIFT_PAD + ih + (img ? 8 : 0);
+    roundRect(ctx, GIFT_PAD - 6, y, TEX_W - (GIFT_PAD - 6) * 2, TITLE_H, 10);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.font = `600 21px "Lab Grotesque", -apple-system, "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = '#0a0a0a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ellipsize(ctx, caption, TEX_W - GIFT_PAD * 2 - 8), cx, y + TITLE_H / 2);
+  }
+
+  // Bow on top: two loops and a knot.
+  ctx.fillStyle = RIBBON;
+  ctx.strokeStyle = '#c9971f';
+  ctx.lineWidth = 3;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(cx + side * 24, top - 10, 25, 13, side * -0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx + side * 4, top + 2);
+    ctx.lineTo(cx + side * 22, top + 22);
+    ctx.lineTo(cx + side * 12, top + 24);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(cx, top - 4, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  return c;
+}
+
 /** Unit-length string along +y from its origin; stretched between hand and card every frame. */
 const stringGeo = new THREE.CylinderGeometry(0.022, 0.022, 1, 5, 1, true).translate(0, 0.5, 0);
 const stringMat = new THREE.MeshBasicMaterial({ color: '#4b5160' });
@@ -149,7 +252,7 @@ export class Balloon {
 
   private build(img: HTMLImageElement | null) {
     if (this.disposed) return;
-    const canvas = drawCard(img, this.asset.title);
+    const canvas = (XMAS ? drawGift : drawCard)(img, this.asset.title);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
